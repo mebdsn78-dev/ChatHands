@@ -60,7 +60,7 @@ The URL and credentials change every time you restart the server.
 
 ## Agent Skill
 
-[`skills/computer-use-agent/SKILL.md`](skills/computer-use-agent/SKILL.md) teaches the AI to work like a real agent: look, act, check, save messages on free plans, and ask before risky actions.
+[`SKILL.md`](SKILL.md) teaches the AI to work like a real agent: look, act, check, save messages on free plans, and ask before risky actions.
 
 - **Claude:** zip the `computer-use-agent` folder and upload it as a skill (code execution must be enabled).
 - **Gemini and others:** paste the contents of `SKILL.md` into custom instructions, or attach it at the start of the chat.
