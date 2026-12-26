@@ -1,0 +1,7 @@
+mcp[cli]
+uvicorn
+starlette
+mss
+pillow
+pynput
+pytesseract
