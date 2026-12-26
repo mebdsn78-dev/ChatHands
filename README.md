@@ -62,7 +62,7 @@ The URL and credentials change every time you restart the server.
 
 [`SKILL.md`](SKILL.md) teaches the AI to work like a real agent: look, act, check, save messages on free plans, and ask before risky actions.
 
-- **Claude:** file is `SKILL.md` folder and upload it as a skill (code execution must be enabled).
+ - **Claude:** put `SKILL.md` inside a folder, zip it, and upload it as a skill (code execution must be enabled).
 - **Gemini and others:** paste the contents of `SKILL.md` into custom instructions, or attach it at the start of the chat.
 
 ## Command-Line Options
