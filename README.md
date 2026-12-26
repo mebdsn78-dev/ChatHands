@@ -1,7 +1,5 @@
 # MCP Computer Use
 
-**English** | [العربية](README.ar.md)
-
 A local MCP server that lets a connected AI model see your screen, zoom into it, and control the mouse and keyboard, with OAuth 2.0 and a Cloudflare tunnel.
 
 > **Warning:** Anyone who has the approval token has full control of your computer. Never share it, and stop the server when you are done.
