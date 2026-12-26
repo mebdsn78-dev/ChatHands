@@ -29,7 +29,7 @@ Push the mouse into the top-left corner of the screen to block mouse and keyboar
 
 ## Platforms
 
-Tested on Linux (X11). Not tested on Windows or macOS.
+Tested on Linux (X11) , Windows 10. Not tested on Windows 11 or macOS 
 
 ## License
 
