@@ -1,6 +1,6 @@
 # MCP Computer Use
 
-**English** | [العربية](README.ar.md)
+**English**
 
 Turn your regular **Claude** or **Gemini** chat into a full desktop-controlling AI agent, **for free**, with no paid API keys, no Claude Code subscription, and no heavy IDE setup.
 
