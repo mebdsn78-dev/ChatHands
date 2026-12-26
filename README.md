@@ -1,0 +1,95 @@
+# MCP Computer Use
+
+**English** | [العربية](README.ar.md)
+
+Turn your regular **Claude** or **Gemini** chat into a full desktop-controlling AI agent, **for free**, with no paid API keys, no Claude Code subscription, and no heavy IDE setup.
+
+A lightweight, self-hosted Python MCP server that lets any MCP-compatible AI see your screen, zoom into details, read on-screen text (Arabic & English), control your mouse and keyboard, manage files, and run terminal commands. It is secured with **OAuth 2.0 (PKCE)** and exposed instantly via a **Cloudflare Quick Tunnel**.
+
+> **Security Warning:** Anyone with your approval token has full control of your computer. Never share it, and stop the server as soon as you finish your session.
+
+---
+
+## Why This Project?
+
+Most computer-use setups require paid developer tiers, API credits, or heavyweight coding agents. With this server, you can connect the **standard chat interface** of platforms that support custom remote MCP connectors directly to your own PC:
+
+- **Tested on Claude** (standard web/chat interface, no Claude Code subscription required)
+- **Tested on Gemini** (custom MCP connector on eligible 18+ accounts)
+- **100% free & open source** (MIT licensed, 7 Python dependencies)
+
+The main limits you'll hit are each platform's own free-tier message and usage windows.
+
+## Key Features
+
+- **Smart Coordinate Mapping (`view_id`):** Every screenshot or zoom (`zoom_screen`, default `3.0x`) creates a tracked view (up to 6 views, max width `1280px`). The server maps image pixel coordinates back to real screen coordinates, including zoom and display scaling.
+- **Vision & Non-Vision Fallbacks:**
+  - `take_screenshot` (with optional `grid` overlay for precise clicking)
+  - `read_screen_text` via Tesseract OCR (defaults to `ara+eng` for Arabic & English text)
+  - `screen_as_text_art` and `get_screenshot_data` for models or situations where images aren't ideal
+- **Full Desktop Control:** `mouse_move`, `mouse_click`, `mouse_drag`, `mouse_scroll`, `keyboard_type` (with a non-ASCII helper on X11), and `keyboard_press`.
+- **Files & Shell Tools:** `get_system_info`, `list_directory`, `read_file`, `write_file`, and `run_command` (30s default timeout).
+- **One-Command Remote Setup:** Built-in **OAuth 2.0 (Authorization Code + PKCE)** and **Bearer Token** auth, plus an automatic **Cloudflare Quick Tunnel**.
+- **MCP SDK Compatible:** Works with both MCP SDK v2 (`MCPServer`) and v1 (`FastMCP`).
+
+## Getting Started
+
+**Requirements:** Python 3.10+ and [`cloudflared`](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/).
+
+```bash
+git clone https://github.com/mebdsn78-dev/MCP-computer-use.git
+cd MCP-computer-use
+
+python -m venv .venv
+# Windows:        .\.venv\Scripts\activate
+# macOS / Linux:  source .venv/bin/activate
+
+pip install -r requirements.txt
+python mcp_tunnel_server.py
+```
+
+### Connect your AI
+
+1. In your AI app, add a custom MCP connector.
+2. Paste the **Public URL**, **Client ID** and **Client Secret** printed in the terminal.
+3. When the approval page opens in your browser, enter the **Approval Token**.
+
+The URL and credentials change every time you restart the server.
+
+**Optional OCR support:** Install [Tesseract OCR](https://github.com/tesseract-ocr/tesseract), plus the `ara` language data if you want to read Arabic text.
+
+## Agent Skill
+
+[`skills/computer-use-agent/SKILL.md`](skills/computer-use-agent/SKILL.md) teaches the AI to work like a real agent: look, act, check, save messages on free plans, and ask before risky actions.
+
+- **Claude:** zip the `computer-use-agent` folder and upload it as a skill (code execution must be enabled).
+- **Gemini and others:** paste the contents of `SKILL.md` into custom instructions, or attach it at the start of the chat.
+
+## Command-Line Options
+
+| Flag | Description |
+|---|---|
+| `--view-only` | Disables mouse and keyboard tools (does **not** disable `run_command`) |
+| `--no-tunnel` | Runs locally on `127.0.0.1:8765` without a Cloudflare tunnel |
+| `--transport sse` | Enables SSE transport for clients that require it |
+| `--root <path>` | Sets a root path for file operations (does **not** restrict shell commands) |
+
+## Safety
+
+- **Emergency Kill Switch:** Push your mouse cursor into the top-left corner of your primary screen to block all mouse and keyboard commands until you move it away. It does not block file or shell tools.
+- Always stop the server (`Ctrl+C`) when you're done.
+- Keep your Approval Token private. Anyone holding it can control your PC.
+
+## Tested Platforms
+
+- **Tested:** Linux (X11), Windows 10
+- **Not yet tested:** Windows 11, macOS, Linux (Wayland)
+
+## Roadmap
+
+- Option to restrict or disable `run_command` independently (e.g. a full read-only mode)
+- Automated tests and ready-to-copy connector guides
+
+## License
+
+Copyright (c) 2026 mebdsn78-dev. Released under the [MIT License](LICENSE): you may use, modify, and distribute this project as long as you keep the copyright notice.
