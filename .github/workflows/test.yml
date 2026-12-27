@@ -1,0 +1,31 @@
+name: tests
+on: [push, pull_request]
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        python: ["3.10", "3.12"]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: pip install -r requirements.txt
+      - run: pip check
+      - run: python -c "import httpx2; from mcp.client.streamable_http import streamable_http_client"
+      - run: python -m unittest discover tests
+
+  sdk-v1:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt
+      - run: pip install "mcp[cli]>=1.10,<2"
+      - run: python -c "from mcp.client.streamable_http import streamablehttp_client"
+      - run: python -m unittest discover tests
