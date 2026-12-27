@@ -48,14 +48,17 @@ import hashlib
 import html
 import inspect
 import json
+import locale
 import os
 import platform
 import re
 import secrets
 import shutil
 import signal
+import socket
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -100,10 +103,29 @@ except ImportError:
     TransportSecuritySettings = None  # type: ignore[assignment]
 
 import desktop_control  # noqa: E402  (screen, zoom, mouse and keyboard tools)
+import mcp_gateway  # noqa: E402  (bridge to other MCP servers)
 
 TRY_CLOUDFLARE_RE = re.compile(r"https://[a-zA-Z0-9-]+\.trycloudflare\.com")
+PAGE_HEADERS = {
+    "X-Frame-Options": "DENY",
+    "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'",
+    "Cache-Control": "no-store",
+    "Referrer-Policy": "no-referrer",
+}
+MAX_OAUTH_BODY = 64 * 1024  # the OAuth endpoints are reachable without a token
+MIN_SECRET_LENGTH = 16
 ACCESS_TOKEN_TTL = 3600  # 1 hour
 AUTH_CODE_TTL = 300      # 5 minutes
+
+
+def same_secret(a: str, b: str) -> bool:
+    """Constant-time comparison that also accepts non-ASCII input."""
+    return secrets.compare_digest(a.encode("utf-8", "replace"), b.encode("utf-8", "replace"))
+
+
+def clean_log(text: str) -> str:
+    """Strip control characters so requests cannot forge or hide terminal output."""
+    return "".join(c if c.isprintable() else "?" for c in text)[:200]
 
 
 def is_valid_redirect_uri(uri: str, allowed_redirect_uris: set[str]) -> bool:
@@ -148,7 +170,7 @@ def render_approval_page(
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Authorize LocalDeviceMCP</title>
+  <title>Authorize ChatHands</title>
   <style>
     body {{
       margin: 0;
@@ -275,13 +297,18 @@ class OAuthAndBearerMiddleware:
         scheme = headers.get(b"x-forwarded-proto", b"").decode("utf-8", errors="ignore") or scope.get("scheme", "http")
         return f"{scheme}://{host}"
 
-    async def _read_body(self, receive: Receive) -> bytes:
+    async def _read_body(self, receive: Receive) -> Optional[bytes]:
+        """Return the request body, or None if it is larger than MAX_OAUTH_BODY."""
+        size = 0
         chunks: list[bytes] = []
         while True:
             message = await receive()
             if message["type"] != "http.request":
                 break
             chunks.append(message.get("body", b""))
+            size += len(chunks[-1])
+            if size > MAX_OAUTH_BODY:
+                return None
             if not message.get("more_body", False):
                 break
         return b"".join(chunks)
@@ -302,14 +329,14 @@ class OAuthAndBearerMiddleware:
             "response_types_supported": ["code"],
             "grant_types_supported": ["authorization_code", "refresh_token"],
             "token_endpoint_auth_methods_supported": ["client_secret_post", "client_secret_basic"],
-            "code_challenge_methods_supported": ["S256", "plain"],
+            "code_challenge_methods_supported": ["S256"],
             "scopes_supported": ["mcp"],
         }
 
     def _is_valid_bearer(self, provided: str) -> bool:
         if not provided:
             return False
-        if secrets.compare_digest(provided, self.approval_token):
+        if same_secret(provided, self.approval_token):
             return True
         now = time.time()
         with self._lock:
@@ -318,7 +345,7 @@ class OAuthAndBearerMiddleware:
             for t in expired:
                 self._access_tokens.pop(t, None)
             for t, exp in self._access_tokens.items():
-                if exp >= now and secrets.compare_digest(provided, t):
+                if exp >= now and same_secret(provided, t):
                     return True
         return False
 
@@ -338,8 +365,8 @@ class OAuthAndBearerMiddleware:
         return (
             bool(cid)
             and bool(csec)
-            and secrets.compare_digest(cid, self.client_id)
-            and secrets.compare_digest(csec, self.client_secret)
+            and same_secret(cid, self.client_id)
+            and same_secret(csec, self.client_secret)
         )
 
     def _verify_pkce(self, code_verifier: str, challenge: str, method: str) -> bool:
@@ -347,14 +374,11 @@ class OAuthAndBearerMiddleware:
             return True
         if not code_verifier:
             return False
-        method = (method or "plain").upper()
-        if method == "S256":
-            digest = hashlib.sha256(code_verifier.encode("ascii")).digest()
-            computed = base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
-            return secrets.compare_digest(computed, challenge)
-        if method == "PLAIN":
-            return secrets.compare_digest(code_verifier, challenge)
-        return False
+        if method.upper() != "S256":
+            return False
+        digest = hashlib.sha256(code_verifier.encode("utf-8")).digest()
+        computed = base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
+        return same_secret(computed, challenge)
 
     def _issue_tokens(self) -> dict:
         access_token = secrets.token_urlsafe(32)
@@ -387,26 +411,34 @@ class OAuthAndBearerMiddleware:
                 resp = JSONResponse({"error": "unsupported_response_type"}, status_code=400)
                 await resp(scope, receive, send)
                 return
-            if not secrets.compare_digest(client_id, self.client_id):
+            if not same_secret(client_id, self.client_id):
                 resp = JSONResponse({"error": "invalid_client"}, status_code=400)
                 await resp(scope, receive, send)
                 return
+            if code_challenge and code_challenge_method.upper() != "S256":
+                resp = JSONResponse({"error": "invalid_request",
+                                     "error_description": "Only S256 PKCE is supported"}, status_code=400)
+                await resp(scope, receive, send)
+                return
             if not is_valid_redirect_uri(redirect_uri, self.allowed_redirect_uris):
-                print(f"[OAUTH] Rejected redirect_uri: {redirect_uri}", flush=True)
+                print(f"[OAUTH] Rejected redirect_uri: {clean_log(redirect_uri)}", flush=True)
                 resp = JSONResponse({"error": "invalid_redirect_uri"}, status_code=400)
                 await resp(scope, receive, send)
                 return
 
-            print(f"[OAUTH] Showing consent page for client={client_id}, redirect={redirect_uri}", flush=True)
+            print(f"[OAUTH] Showing consent page for client={client_id}, redirect={clean_log(redirect_uri)}", flush=True)
             page = render_approval_page(
                 client_id, redirect_uri, state, code_challenge, code_challenge_method
             )
-            resp = HTMLResponse(page)
+            resp = HTMLResponse(page, headers=PAGE_HEADERS)
             await resp(scope, receive, send)
             return
 
         if method == "POST":
             body = await self._read_body(receive)
+            if body is None:
+                await JSONResponse({"error": "request_too_large"}, status_code=413)(scope, receive, send)
+                return
             parsed = parse_qs(body.decode("utf-8", errors="ignore"), keep_blank_values=True)
             form = {k: v[0] for k, v in parsed.items()}
 
@@ -417,14 +449,14 @@ class OAuthAndBearerMiddleware:
             code_challenge_method = form.get("code_challenge_method", "plain").strip()
             entered = form.get("approval_token", "").strip()
 
-            if not secrets.compare_digest(client_id, self.client_id) or not is_valid_redirect_uri(
+            if not same_secret(client_id, self.client_id) or not is_valid_redirect_uri(
                 redirect_uri, self.allowed_redirect_uris
             ):
                 resp = JSONResponse({"error": "invalid_request"}, status_code=400)
                 await resp(scope, receive, send)
                 return
 
-            if not entered or not secrets.compare_digest(entered, self.approval_token):
+            if not entered or not same_secret(entered, self.approval_token):
                 print("[OAUTH] Denied approval attempt (invalid Approval Token)", flush=True)
                 page = render_approval_page(
                     client_id,
@@ -434,7 +466,7 @@ class OAuthAndBearerMiddleware:
                     code_challenge_method,
                     error_message="Invalid Approval Token. Check your terminal and try again.",
                 )
-                resp = HTMLResponse(page, status_code=403)
+                resp = HTMLResponse(page, status_code=403, headers=PAGE_HEADERS)
                 await resp(scope, receive, send)
                 return
 
@@ -452,7 +484,7 @@ class OAuthAndBearerMiddleware:
             if state:
                 params["state"] = state
             target = append_query_params(redirect_uri, params)
-            print(f"[OAUTH] Approved! Redirecting back to {urlparse(redirect_uri).netloc}", flush=True)
+            print(f"[OAUTH] Approved! Redirecting back to {clean_log(urlparse(redirect_uri).netloc)}", flush=True)
             resp = RedirectResponse(url=target, status_code=302)
             await resp(scope, receive, send)
             return
@@ -463,6 +495,9 @@ class OAuthAndBearerMiddleware:
     async def _handle_token(self, scope: Scope, receive: Receive, send: Send) -> None:
         headers = dict(scope.get("headers", []))
         body = await self._read_body(receive)
+        if body is None:
+            await JSONResponse({"error": "request_too_large"}, status_code=413)(scope, receive, send)
+            return
         content_type = headers.get(b"content-type", b"").decode("utf-8", errors="ignore").lower()
 
         if "application/json" in content_type:
@@ -581,7 +616,7 @@ class OAuthAndBearerMiddleware:
 
         if not self._is_valid_bearer(provided):
             reason = "missing Bearer header" if not provided else "invalid or expired token"
-            print(f"[AUTH] Rejected {method} {path} ({reason})", flush=True)
+            print(f"[AUTH] Rejected {clean_log(method)} {clean_log(path)} ({reason})", flush=True)
             resp = JSONResponse(
                 {"error": "Unauthorized. Authenticate via OAuth 2.0 or Authorization: Bearer <token>."},
                 status_code=401,
@@ -599,7 +634,10 @@ class OAuthAndBearerMiddleware:
 
 def resolve_safe_path(raw_path: str, root_dir: Optional[Path]) -> Path:
     """Resolve a path and optionally enforce it stays within root_dir."""
-    target = Path(raw_path).expanduser().resolve()
+    target = Path(raw_path).expanduser()
+    if root_dir is not None and not target.is_absolute():
+        target = root_dir / target
+    target = target.resolve()
     if root_dir is not None:
         root_resolved = root_dir.resolve()
         try:
@@ -629,6 +667,34 @@ def build_transport_security(public_url: Optional[str]):
     return TransportSecuritySettings(enable_dns_rebinding_protection=False)
 
 
+def kill_tree(proc: subprocess.Popen) -> None:
+    """Kill a shell command together with everything it started."""
+    if os.name == "nt":
+        subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], capture_output=True)
+    else:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+
+
+def bind_port(host: str, port: int) -> socket.socket:
+    """Own the port before any tunnel exists. If another program has it, the tunnel
+    would otherwise publish that program without authentication."""
+    sock = socket.socket(socket.AF_INET6 if ":" in host else socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        if os.name == "nt":
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        else:
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        sock.bind((host, port))
+        sock.listen(128)
+    except OSError:
+        sock.close()
+        raise
+    return sock
+
+
 def build_mcp_server(
     root_dir: Optional[Path], transport_security=None, allow_control: bool = True
 ) -> MCPServer:
@@ -641,7 +707,7 @@ def build_mcp_server(
         except (ValueError, TypeError):
             pass
 
-    mcp = MCPServer("LocalDeviceMCP", **init_kwargs)
+    mcp = MCPServer("ChatHands", **init_kwargs)
 
     @mcp.tool()
     def get_system_info() -> dict:
@@ -667,26 +733,34 @@ def build_mcp_server(
             raise NotADirectoryError(f"Working directory does not exist: {work_dir}")
 
         clamped_timeout = max(1, min(timeout, 300))
-        try:
-            proc = subprocess.run(
-                command,
-                shell=True,
-                cwd=str(work_dir),
-                capture_output=True,
-                text=True,
-                timeout=clamped_timeout,
+        # Capture into temp files, not pipes: a program the command launches
+        # (e.g. a GUI app) inherits the pipes and would keep this call waiting.
+        with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+            proc = subprocess.Popen(
+                command, shell=True, cwd=str(work_dir),
+                stdin=subprocess.DEVNULL, stdout=out, stderr=err,
+                start_new_session=os.name != "nt",
             )
+            timed_out = False
+            try:
+                proc.wait(timeout=clamped_timeout)
+            except subprocess.TimeoutExpired:
+                timed_out = True
+                kill_tree(proc)
+                proc.wait()
+
+            def tail(fh, limit: int) -> str:
+                fh.seek(max(0, fh.seek(0, os.SEEK_END) - limit))
+                data = fh.read().decode(locale.getpreferredencoding(False), errors="replace")
+                return data.replace("\r\n", "\n")
+
+            stderr = tail(err, 20000)
+            if timed_out:
+                stderr += f"\nCommand timed out after {clamped_timeout}s."
             return {
-                "exit_code": proc.returncode,
-                "stdout": proc.stdout[-50000:],
-                "stderr": proc.stderr[-20000:],
-                "cwd": str(work_dir),
-            }
-        except subprocess.TimeoutExpired as exc:
-            return {
-                "exit_code": -1,
-                "stdout": (exc.stdout or "")[-50000:] if isinstance(exc.stdout, str) else "",
-                "stderr": f"Command timed out after {clamped_timeout}s.",
+                "exit_code": -1 if timed_out else proc.returncode,
+                "stdout": tail(out, 50000),
+                "stderr": stderr,
                 "cwd": str(work_dir),
             }
 
@@ -765,7 +839,7 @@ def build_asgi_app(mcp: MCPServer, transport: str, transport_security=None) -> t
     return method(**kwargs), endpoint_path
 
 
-def start_cloudflared(port: int) -> tuple[subprocess.Popen, Optional[str]]:
+def start_cloudflared(port: int, host: str = "127.0.0.1") -> tuple[subprocess.Popen, Optional[str]]:
     """Start a Cloudflare Quick Tunnel pointing at localhost:<port>."""
     if shutil.which("cloudflared") is None:
         print(
@@ -779,7 +853,7 @@ def start_cloudflared(port: int) -> tuple[subprocess.Popen, Optional[str]]:
         )
         sys.exit(1)
 
-    cmd = ["cloudflared", "tunnel", "--url", f"http://127.0.0.1:{port}", "--no-autoupdate"]
+    cmd = ["cloudflared", "tunnel", "--url", f"http://{host}:{port}", "--no-autoupdate"]
     proc = subprocess.Popen(
         cmd,
         stdout=subprocess.PIPE,
@@ -854,6 +928,11 @@ def parse_args() -> argparse.Namespace:
         action="store_true",
         help="Expose screen viewing but no mouse/keyboard tools.",
     )
+    parser.add_argument(
+        "--mcp-config",
+        default="",
+        help="JSON file of other MCP servers to expose through this one (see mcp_servers.example.json).",
+    )
     return parser.parse_args()
 
 
@@ -865,9 +944,26 @@ def main() -> None:
     root_dir: Optional[Path] = None if args.root.lower() == "none" else Path(args.root).expanduser()
     allowed_redirect_uris = {u.strip() for u in args.redirect_uri if u.strip()}
 
-    cf_proc: Optional[subprocess.Popen] = None
+    for label, value in (("--token", approval_token), ("--client-secret", client_secret)):
+        if len(value) < MIN_SECRET_LENGTH:
+            print(f"[ERROR] {label} must be at least {MIN_SECRET_LENGTH} characters.", file=sys.stderr)
+            sys.exit(1)
+    # Commands run by the AI must not inherit the server's own secrets.
+    for variable in ("MCP_AUTH_TOKEN", "MCP_CLIENT_ID", "MCP_CLIENT_SECRET"):
+        os.environ.pop(variable, None)
 
-    def _cleanup(*_args) -> None:
+    cf_proc: Optional[subprocess.Popen] = None
+    gateway = None
+    if args.mcp_config:
+        try:
+            gateway = mcp_gateway.Gateway(args.mcp_config)
+        except (OSError, ValueError) as exc:
+            print(f"[ERROR] --mcp-config: {exc}", file=sys.stderr)
+            sys.exit(1)
+
+    def _cleanup(*_args, code: int = 0) -> None:
+        if gateway is not None:
+            gateway.close()
         if cf_proc is not None and cf_proc.poll() is None:
             print("\n[INFO] Shutting down Cloudflare tunnel...")
             cf_proc.terminate()
@@ -875,21 +971,34 @@ def main() -> None:
                 cf_proc.wait(timeout=5)
             except subprocess.TimeoutExpired:
                 cf_proc.kill()
-        sys.exit(0)
+        sys.exit(code)
 
     signal.signal(signal.SIGINT, _cleanup)
     signal.signal(signal.SIGTERM, _cleanup)
 
+    try:
+        listener = bind_port(args.host, args.port)
+    except OSError as exc:
+        print(f"[ERROR] Cannot use port {args.port}: {exc}. "
+              "Another program may be using it; try --port.", file=sys.stderr)
+        _cleanup(code=1)
+
     public_url: Optional[str] = None
     if not args.no_tunnel:
         print("[INFO] Opening Cloudflare Quick Tunnel...")
-        cf_proc, public_url = start_cloudflared(args.port)
+        target = {"0.0.0.0": "127.0.0.1", "::": "[::1]", "::1": "[::1]"}.get(args.host, args.host)
+        cf_proc, public_url = start_cloudflared(args.port, target)
+        if not public_url:
+            print("[ERROR] No tunnel URL received from cloudflared. Stopping.", file=sys.stderr)
+            _cleanup(code=1)
 
     base_url = (public_url or f"http://{args.host}:{args.port}").rstrip("/")
     transport_security = build_transport_security(public_url)
     mcp = build_mcp_server(
         root_dir, transport_security=transport_security, allow_control=not args.view_only
     )
+    if gateway is not None:
+        mcp_gateway.register(mcp, gateway)
     asgi_app, endpoint_path = build_asgi_app(
         mcp, args.transport, transport_security=transport_security
     )
@@ -903,17 +1012,14 @@ def main() -> None:
         allowed_redirect_uris=allowed_redirect_uris,
     )
 
-    server_thread = threading.Thread(
-        target=lambda: uvicorn.run(
-            protected_app,
-            host=args.host,
-            port=args.port,
-            log_level="info",
-        ),
-        daemon=True,
-    )
+    server = uvicorn.Server(uvicorn.Config(protected_app, host=args.host, port=args.port, log_level="info"))
+    server_thread = threading.Thread(target=server.run, kwargs={"sockets": [listener]}, daemon=True)
     server_thread.start()
-    time.sleep(0.6)
+    while not server.started and server_thread.is_alive():
+        time.sleep(0.05)
+    if not server.started:
+        print("[ERROR] The web server could not start.", file=sys.stderr)
+        _cleanup(code=1)
 
     full_url = f"{base_url}{endpoint_path}"
 
@@ -934,20 +1040,28 @@ def main() -> None:
     print(f"    Authorization: Bearer {approval_token}")
     print("  Incoming HTTP requests & OAuth events will appear below.")
     print("  Press Ctrl+C to stop both the server and tunnel.")
+    if gateway is not None:
+        print(f"  Gateway         : {', '.join(gateway.servers) or 'all servers are off'}")
     if not args.view_only:
         print("  EMERGENCY STOP: push the mouse into the top-left screen corner.")
     print("=" * 72 + "\n")
 
+    exit_code = 0
     try:
         while True:
             time.sleep(1)
+            if not server_thread.is_alive():
+                print("[ERROR] The web server stopped unexpectedly.", file=sys.stderr)
+                exit_code = 1
+                break
             if cf_proc is not None and cf_proc.poll() is not None:
                 print("[ERROR] cloudflared exited unexpectedly.", file=sys.stderr)
+                exit_code = 1
                 break
     except KeyboardInterrupt:
         pass
     finally:
-        _cleanup()
+        _cleanup(code=exit_code)
 
 
 if __name__ == "__main__":

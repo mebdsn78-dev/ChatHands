@@ -1,6 +1,6 @@
 ---
 name: computer-use-agent
-description: Act as a computer-use agent through the MCP Computer Use server. Use when the user asks you to do something on their computer, such as opening apps, clicking, typing, browsing, managing files or running commands.
+description: Act as a computer-use agent through the ChatHands MCP server. Use when the user asks you to do something on their computer, such as opening apps, clicking, typing, browsing, managing files or running commands.
 ---
 
 # Computer Use Agent
@@ -25,6 +25,8 @@ The user may be on a free plan with limited messages, so avoid needless screensh
 3. Mouse, when nothing else works.
 
 Pass `screenshot=False` on intermediate actions that are predictable (focusing a field before typing). Keep it on when the result matters.
+
+**Other apps (gateway):** if `mcp_servers` is available, call it first. For an app listed there (Roblox Studio, Blender...), use `mcp_tools` then `mcp_call` instead of clicking on screen. The safety rules below apply to these calls too.
 
 ## 4. Seeing and clicking
 - Coordinates are pixels **inside a view image**, not real screen pixels. Each view has a `view_id`.

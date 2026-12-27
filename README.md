@@ -1,4 +1,8 @@
-# MCP Computer Use
+# ChatHands
+
+**Give your chat app eyes, hands, and any MCP server. Free.**
+
+*Formerly MCP Computer Use.*
 
 **English**
 
@@ -37,8 +41,8 @@ The main limits you'll hit are each platform's own free-tier message and usage w
 **Requirements:** Python 3.10+ and [`cloudflared`](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/).
 
 ```bash
-git clone https://github.com/mebdsn78-dev/MCP-computer-use.git
-cd MCP-computer-use
+git clone https://github.com/mebdsn78-dev/ChatHands.git
+cd ChatHands
 
 python -m venv .venv
 # Windows:        .\.venv\Scripts\activate
@@ -65,6 +69,35 @@ The URL and credentials change every time you restart the server.
  - **Claude:** put `SKILL.md` inside a folder, zip it, and upload it as a skill (code execution must be enabled).
 - **Gemini and others:** paste the contents of `SKILL.md` into custom instructions, or attach it at the start of the chat.
 
+## Control Other Apps (MCP Gateway)
+
+The server can also connect to **other MCP servers** on your computer and expose them through the same URL, so your chat can drive Roblox Studio, Blender and more.
+
+1. Prepare the app:
+   - **Roblox Studio:** turn on the [built-in MCP server](https://create.roblox.com/docs/studio/mcp) (Assistant > ... > Manage MCP Servers).
+   - **Blender:** install [MCP for Blender](https://github.com/ahujasid/mcp-for-blender) (needs `uv`), enable its add-on and click *Start MCP Server*.
+2. Open the terminal app (below) and turn the app on.
+3. Ask your chat: "list the MCP servers, then create a part in Roblox Studio".
+
+### Terminal app
+
+Double-click `start.bat` (Windows), or run `bash start.sh` (macOS / Linux). The first run installs the requirements. You can also run `python chathands.py` yourself.
+
+```text
+chathands (stopped)> start
+chathands (running)> copy token
+chathands (running)> only blender
+chathands (running)> on roblox
+chathands (running)> off blender
+chathands (running)> quit
+```
+
+`help` lists every command. Secrets stay hidden unless you type `connect show`. Switching apps works while the server is running: same URL, no reconnecting. Turning an app off is a convenience, not a security boundary, because the shell tools still have full access. `quit` stops the server and the tunnel.
+
+Settings are stored in `mcp_servers.json` (created on first run, ignored by git). See `mcp_servers.example.json` for the format.
+
+The chat sees three tools (`mcp_servers`, `mcp_tools`, `mcp_call`). Only add servers you trust: they run on your computer with your permissions, and approving `mcp_call` in your chat app approves every tool behind it.
+
 ## Command-Line Options
 
 | Flag | Description |
@@ -72,13 +105,17 @@ The URL and credentials change every time you restart the server.
 | `--view-only` | Disables mouse and keyboard tools (does **not** disable `run_command`) |
 | `--no-tunnel` | Runs locally on `127.0.0.1:8765` without a Cloudflare tunnel |
 | `--transport sse` | Enables SSE transport for clients that require it |
+| `--mcp-config <file>` | Exposes other local MCP servers through this one |
 | `--root <path>` | Sets a root path for file operations (does **not** restrict shell commands) |
 
 ## Safety
 
-- **Emergency Kill Switch:** Push your mouse cursor into the top-left corner of your primary screen to block all mouse and keyboard commands until you move it away. It does not block file or shell tools.
-- Always stop the server (`Ctrl+C`) when you're done.
-- Keep your Approval Token private. Anyone holding it can control your PC.
+- **This gives an AI the same access to your computer as you have**, including shell commands. `--root` and `--view-only` do not restrict the shell. Use it on a machine and account where that is acceptable.
+- A web page, document or app output can contain instructions that try to trick the AI. Watch what it does and approve risky actions one by one.
+- **Emergency Kill Switch:** Push your mouse cursor into the top-left corner of your primary screen to block mouse and keyboard commands. It does not block shell, file or gateway tools; type `stop` for that.
+- Keep your Approval Token private, and stop the server when you're done.
+- Only approve a connection page that you opened yourself. To lock it to your client, pass `--redirect-uri` with its exact callback address.
+- Found a security problem? Please report it privately to the maintainer instead of opening a public issue.
 
 ## Tested Platforms
 
