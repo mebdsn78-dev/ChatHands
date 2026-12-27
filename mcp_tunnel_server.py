@@ -1,46 +1,6 @@
 #!/usr/bin/env python3
-"""
-Local MCP Server with automatic Cloudflare Quick Tunnel, built-in OAuth 2.0
-(Authorization Code + PKCE) for Gemini / web MCP connectors, and direct Bearer
-Token auth for API-key clients.
-
-Compatible with both MCP Python SDK v2 (mcp.server.mcpserver.MCPServer)
-and v1 (mcp.server.fastmcp.FastMCP).
-
-Capabilities exposed to authorized MCP agents:
-  - run_command: Execute shell commands (stdout, stderr, return code)
-  - list_directory: List files and folders with sizes and types
-  - read_file: Read text files
-  - write_file: Create, overwrite, or append to text files
-  - take_screenshot / zoom_screen: See the screen, with a model-driven zoom
-  - read_screen_text / screen_as_text_art / get_screenshot_data: Screen as text
-  - mouse_move / mouse_click / mouse_drag / mouse_scroll: Mouse control
-  - keyboard_type / keyboard_press: Keyboard control
-  - get_system_info: Return OS, user home, cwd, and Python details
-
-Security note:
-  This server grants full command execution, filesystem access, and screen viewing.
-  Every MCP request requires either a valid OAuth 2.0 access token or the Bearer
-  token printed in the terminal. Browser OAuth approval also requires entering
-  that Approval Token so unauthorized visitors cannot approve access.
-
-Requirements:
-  pip install "mcp[cli]" uvicorn starlette mss pillow pynput pytesseract
-  Optional, for read_screen_text: the Tesseract OCR program (+ Arabic data).
-  Plus `cloudflared` installed and available in PATH.
-
-Usage:
-  python mcp_tunnel_server.py
-  python mcp_tunnel_server.py --transport sse
-  python mcp_tunnel_server.py --root none
-  python mcp_tunnel_server.py --redirect-uri "https://..."
-  python mcp_tunnel_server.py --no-tunnel
-  python mcp_tunnel_server.py --view-only   (no control, shell, writes or gateway)
-
-Keep desktop_control.py in the same folder as this file.
-"""
-
-from __future__ import annotations
+"""Local MCP server with Cloudflare Quick Tunnel and OAuth 2.0 (PKCE) + Bearer auth.
+Supports MCP SDK v2 (MCPServer) and v1 (FastMCP)."""
 
 import argparse
 import base64
@@ -73,26 +33,26 @@ except ImportError as exc:
     missing = getattr(exc, "name", str(exc))
     print(
         f"[ERROR] Missing required dependency: {missing}\n"
-        'Install all required packages with:\n'
-        '  pip install "mcp[cli]" uvicorn starlette mss pillow pynput pytesseract\n',
+        "Install all required packages with:\n"
+        "  pip install -r requirements.txt\n",
         file=sys.stderr,
     )
     sys.exit(1)
 
 try:
-    # MCP Python SDK v2.x
+    # sdk v2
     from mcp.server.mcpserver import Image, MCPServer
 except ImportError:
     try:
-        # MCP Python SDK v1.x fallback
+        # fallback for v1
         from mcp.server.fastmcp import FastMCP as MCPServer
         from mcp.server.fastmcp import Image
     except ImportError as exc:
         missing = getattr(exc, "name", str(exc))
         print(
             f"[ERROR] Missing required MCP SDK dependency: {missing}\n"
-            'Install it with:\n'
-            '  pip install "mcp[cli]" uvicorn starlette mss pillow pynput pytesseract\n',
+            "Install it with:\n"
+            "  pip install -r requirements.txt\n",
             file=sys.stderr,
         )
         sys.exit(1)
@@ -100,10 +60,10 @@ except ImportError:
 try:
     from mcp.server.transport_security import TransportSecuritySettings
 except ImportError:
-    TransportSecuritySettings = None  # type: ignore[assignment]
+    TransportSecuritySettings = None
 
-import desktop_control  # noqa: E402  (screen, zoom, mouse and keyboard tools)
-import mcp_gateway  # noqa: E402  (bridge to other MCP servers)
+import desktop_control
+import mcp_gateway
 
 TRY_CLOUDFLARE_RE = re.compile(r"https://[a-zA-Z0-9-]+\.trycloudflare\.com")
 PAGE_HEADERS = {
@@ -112,24 +72,21 @@ PAGE_HEADERS = {
     "Cache-Control": "no-store",
     "Referrer-Policy": "no-referrer",
 }
-MAX_OAUTH_BODY = 64 * 1024  # the OAuth endpoints are reachable without a token
+MAX_OAUTH_BODY = 64 * 1024  # cap unauth oauth payloads
 MIN_SECRET_LENGTH = 16
 ACCESS_TOKEN_TTL = 3600  # 1 hour
 AUTH_CODE_TTL = 300      # 5 minutes
 
 
 def same_secret(a: str, b: str) -> bool:
-    """Constant-time comparison that also accepts non-ASCII input."""
     return secrets.compare_digest(a.encode("utf-8", "replace"), b.encode("utf-8", "replace"))
 
 
 def clean_log(text: str) -> str:
-    """Strip control characters so requests cannot forge or hide terminal output."""
     return "".join(c if c.isprintable() else "?" for c in text)[:200]
 
 
 def is_valid_redirect_uri(uri: str, allowed_redirect_uris: set[str]) -> bool:
-    """Validate redirect_uri against optional allowlist and basic scheme safety."""
     if not uri:
         return False
     if allowed_redirect_uris:
@@ -143,7 +100,6 @@ def is_valid_redirect_uri(uri: str, allowed_redirect_uris: set[str]) -> bool:
 
 
 def append_query_params(url: str, params: dict[str, str]) -> str:
-    """Append query parameters to a URL preserving existing query params."""
     parsed = urlparse(url)
     existing = parse_qs(parsed.query, keep_blank_values=True)
     for k, v in params.items():
@@ -160,7 +116,6 @@ def render_approval_page(
     code_challenge_method: str,
     error_message: str = "",
 ) -> str:
-    """Minimal HTML consent page requiring the terminal Approval Token."""
     err_html = (
         f'<div class="err">{html.escape(error_message)}</div>' if error_message else ""
     )
@@ -173,68 +128,55 @@ def render_approval_page(
   <title>Authorize ChatHands</title>
   <style>
     body {{
-      margin: 0;
-      min-height: 100vh;
-      display: grid;
-      place-items: center;
-      background: #0f1115;
-      color: #f3f4f6;
-      font-family: system-ui, -apple-system, sans-serif;
-      padding: 16px;
+      margin: 40px auto;
+      max-width: 440px;
+      padding: 0 16px;
+      font-family: Arial, Helvetica, sans-serif;
+      font-size: 14px;
+      color: #222;
+      background: #f5f5f5;
     }}
     .card {{
-      width: 100%;
-      max-width: 420px;
-      background: #171a21;
-      border: 1px solid #2a2f3a;
-      border-radius: 14px;
-      padding: 24px;
-      box-sizing: border-box;
+      background: #fff;
+      border: 1px solid #ccc;
+      padding: 20px;
     }}
-    h1 {{ font-size: 1.2rem; margin: 0 0 8px; }}
-    p {{ font-size: 0.9rem; color: #a1a8b5; line-height: 1.5; margin: 0 0 16px; }}
+    h1 {{ font-size: 18px; margin: 0 0 10px; }}
+    p {{ color: #444; line-height: 1.45; margin: 0 0 14px; }}
     .meta {{
-      font-size: 0.82rem;
-      background: #0f1115;
-      border: 1px solid #2a2f3a;
-      border-radius: 8px;
-      padding: 10px 12px;
-      margin-bottom: 16px;
+      font-family: monospace;
+      font-size: 12px;
+      background: #f0f0f0;
+      border: 1px solid #ddd;
+      padding: 8px 10px;
+      margin-bottom: 14px;
       word-break: break-all;
-      color: #c8ced8;
     }}
-    label {{ display: block; font-size: 0.85rem; margin-bottom: 6px; color: #d1d5db; }}
+    label {{ display: block; margin-bottom: 6px; font-weight: bold; }}
     input[type="password"] {{
       width: 100%;
       box-sizing: border-box;
-      padding: 10px 12px;
-      border-radius: 8px;
-      border: 1px solid #374151;
-      background: #0f1115;
-      color: #fff;
-      font-size: 0.95rem;
-      margin-bottom: 14px;
+      padding: 8px;
+      border: 1px solid #999;
+      margin-bottom: 12px;
+      font-size: 14px;
     }}
     button {{
-      width: 100%;
-      padding: 11px;
-      border: none;
-      border-radius: 8px;
-      background: #3b82f6;
+      padding: 8px 14px;
+      background: #222;
       color: #fff;
-      font-size: 0.95rem;
-      font-weight: 600;
+      border: none;
       cursor: pointer;
+      font-size: 14px;
     }}
-    button:hover {{ background: #2563eb; }}
+    button:hover {{ background: #444; }}
     .err {{
-      background: #3b171b;
-      border: 1px solid #7f1d1d;
-      color: #fecaca;
-      font-size: 0.85rem;
-      padding: 10px 12px;
-      border-radius: 8px;
-      margin-bottom: 14px;
+      background: #fdecec;
+      border: 1px solid #d44;
+      color: #900;
+      padding: 8px 10px;
+      margin-bottom: 12px;
+      font-size: 13px;
     }}
   </style>
 </head>
@@ -263,7 +205,6 @@ def render_approval_page(
 
 
 class OAuthAndBearerMiddleware:
-    """ASGI middleware providing OAuth 2.0 (Auth Code + PKCE) + Bearer token auth."""
 
     def __init__(
         self,
@@ -285,11 +226,10 @@ class OAuthAndBearerMiddleware:
 
         self._lock = threading.Lock()
         self._auth_codes: dict[str, dict] = {}
-        self._access_tokens: dict[str, float] = {}   # token -> expires_at
-        self._refresh_tokens: dict[str, float] = {}  # token -> expires_at
+        self._access_tokens: dict[str, float] = {}
+        self._refresh_tokens: dict[str, float] = {}
 
     def _effective_base_url(self, scope: Scope) -> str:
-        """Use configured base_url, or infer from Host header when running locally."""
         if self.base_url:
             return self.base_url
         headers = dict(scope.get("headers", []))
@@ -298,7 +238,6 @@ class OAuthAndBearerMiddleware:
         return f"{scheme}://{host}"
 
     async def _read_body(self, receive: Receive) -> Optional[bytes]:
-        """Return the request body, or None if it is larger than MAX_OAUTH_BODY."""
         size = 0
         chunks: list[bytes] = []
         while True:
@@ -340,7 +279,7 @@ class OAuthAndBearerMiddleware:
             return True
         now = time.time()
         with self._lock:
-            # Prune expired tokens lazily
+            # lazy cleanup of old tokens
             expired = [t for t, exp in self._access_tokens.items() if exp < now]
             for t in expired:
                 self._access_tokens.pop(t, None)
@@ -577,13 +516,13 @@ class OAuthAndBearerMiddleware:
         method = scope.get("method", "")
         issuer = self._effective_base_url(scope)
 
-        # Public health endpoint
+        # health check
         if path == "/health":
             resp = JSONResponse({"status": "ok"})
             await resp(scope, receive, send)
             return
 
-        # RFC 9728 OAuth Protected Resource Metadata
+        # oauth protected resource metadata
         if path == "/.well-known/oauth-protected-resource" or path.startswith(
             "/.well-known/oauth-protected-resource/"
         ):
@@ -591,7 +530,7 @@ class OAuthAndBearerMiddleware:
             await resp(scope, receive, send)
             return
 
-        # RFC 8414 OAuth Authorization Server Metadata
+        # oauth auth server metadata
         if path in {
             "/.well-known/oauth-authorization-server",
             "/.well-known/openid-configuration",
@@ -600,7 +539,7 @@ class OAuthAndBearerMiddleware:
             await resp(scope, receive, send)
             return
 
-        # OAuth 2.0 endpoints
+        # oauth routes
         if path == "/oauth/authorize":
             await self._handle_authorize(scope, receive, send, method)
             return
@@ -609,7 +548,7 @@ class OAuthAndBearerMiddleware:
             await self._handle_token(scope, receive, send)
             return
 
-        # Protected MCP endpoints
+        # everything else needs a valid bearer token
         headers = dict(scope.get("headers", []))
         auth_header = headers.get(b"authorization", b"").decode("utf-8", errors="ignore")
         provided = auth_header[7:].strip() if auth_header.lower().startswith("bearer ") else ""
@@ -633,7 +572,6 @@ class OAuthAndBearerMiddleware:
 
 
 def resolve_safe_path(raw_path: str, root_dir: Optional[Path]) -> Path:
-    """Resolve a path and optionally enforce it stays within root_dir."""
     target = Path(raw_path).expanduser()
     if root_dir is not None and not target.is_absolute():
         target = root_dir / target
@@ -650,7 +588,6 @@ def resolve_safe_path(raw_path: str, root_dir: Optional[Path]) -> Path:
 
 
 def build_transport_security(public_url: Optional[str]):
-    """Build TransportSecuritySettings allowing localhost and the Cloudflare tunnel host."""
     if TransportSecuritySettings is None:
         return None
 
@@ -668,7 +605,6 @@ def build_transport_security(public_url: Optional[str]):
 
 
 def kill_tree(proc: subprocess.Popen) -> None:
-    """Kill a shell command together with everything it started."""
     if os.name == "nt":
         subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], capture_output=True)
     else:
@@ -679,8 +615,7 @@ def kill_tree(proc: subprocess.Popen) -> None:
 
 
 def bind_port(host: str, port: int) -> socket.socket:
-    """Own the port before any tunnel exists. If another program has it, the tunnel
-    would otherwise publish that program without authentication."""
+    # grab the port first so cloudflared doesn't accidentally expose some other app
     sock = socket.socket(socket.AF_INET6 if ":" in host else socket.AF_INET, socket.SOCK_STREAM)
     try:
         if os.name == "nt":
@@ -698,7 +633,6 @@ def bind_port(host: str, port: int) -> socket.socket:
 def build_mcp_server(
     root_dir: Optional[Path], transport_security=None, allow_control: bool = True
 ) -> MCPServer:
-    """Create and register tools on the MCP server."""
     init_kwargs: dict = {}
     if transport_security is not None:
         try:
@@ -710,7 +644,6 @@ def build_mcp_server(
     mcp = MCPServer("ChatHands", **init_kwargs)
 
     def control_tool(fn):
-        """Register a tool that can change the computer; skipped in view-only."""
         return mcp.tool()(fn) if allow_control else fn
 
     def check_stop() -> None:
@@ -734,17 +667,14 @@ def build_mcp_server(
 
     @control_tool
     def run_command(command: str, cwd: Optional[str] = None, timeout: int = 30) -> dict:
-        """
-        Execute a shell command on the host machine and return stdout, stderr, and exit code.
-        """
+        """Execute a shell command and return stdout, stderr, and exit code."""
         check_stop()
         work_dir = resolve_safe_path(cwd, root_dir) if cwd else (root_dir or Path.cwd())
         if not work_dir.is_dir():
             raise NotADirectoryError(f"Working directory does not exist: {work_dir}")
 
         clamped_timeout = max(1, min(timeout, 300))
-        # Capture into temp files, not pipes: a program the command launches
-        # (e.g. a GUI app) inherits the pipes and would keep this call waiting.
+        # use temp files instead of pipes, gui apps inherit pipes and hang forever otherwise
         with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
             proc = subprocess.Popen(
                 command, shell=True, cwd=str(work_dir),
@@ -837,7 +767,6 @@ def build_mcp_server(
 
 
 def build_asgi_app(mcp: MCPServer, transport: str, transport_security=None) -> tuple[ASGIApp, str]:
-    """Create the Starlette/ASGI app with transport security configured for tunnel hosts."""
     if transport == "sse":
         method = mcp.sse_app
         endpoint_path = "/sse"
@@ -859,7 +788,6 @@ def build_asgi_app(mcp: MCPServer, transport: str, transport_security=None) -> t
 
 
 def start_cloudflared(port: int, host: str = "127.0.0.1") -> tuple[subprocess.Popen, Optional[str]]:
-    """Start a Cloudflare Quick Tunnel pointing at localhost:<port>."""
     if shutil.which("cloudflared") is None:
         print(
             "[ERROR] `cloudflared` was not found in PATH.\n"
@@ -967,13 +895,13 @@ def main() -> None:
         if len(value) < MIN_SECRET_LENGTH:
             print(f"[ERROR] {label} must be at least {MIN_SECRET_LENGTH} characters.", file=sys.stderr)
             sys.exit(1)
-    # Commands run by the AI must not inherit the server's own secrets.
+    # strip our own secrets before the AI runs any shell commands
     for variable in ("MCP_AUTH_TOKEN", "MCP_CLIENT_ID", "MCP_CLIENT_SECRET"):
         os.environ.pop(variable, None)
 
     cf_proc: Optional[subprocess.Popen] = None
     gateway = None
-    # A gateway tool can do anything, so view-only never connects one.
+    # skip gateway in view-only mode
     if args.mcp_config and not args.view_only:
         try:
             gateway = mcp_gateway.Gateway(args.mcp_config)

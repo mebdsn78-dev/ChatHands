@@ -1,4 +1,4 @@
-# Upper bounds stop a new major version from breaking an install unnoticed.
+# pinned major versions so updates don't silently break setup
 mcp[cli]>=1.10,<3
 uvicorn>=0.30,<1
 starlette>=0.37,<2

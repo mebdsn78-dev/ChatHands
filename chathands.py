@@ -1,8 +1,5 @@
 #!/usr/bin/env python3
-"""ChatHands: interactive terminal app (python chathands.py, or start.bat)."""
-
-from __future__ import annotations
-
+# interactive terminal wrapper for mcp_tunnel_server.py
 import atexit
 import collections
 import os
@@ -18,7 +15,7 @@ from pathlib import Path
 import config_store
 
 SERVER = Path(__file__).resolve().with_name("mcp_tunnel_server.py")
-# Banner lines that carry connection details. They are stored, never logged.
+# match the exact lines printed by mcp_tunnel_server.py
 FIELDS = {
     "Public URL      :": "url",
     "Local URL       :": "local",
@@ -51,51 +48,51 @@ HELP = """
 
 
 class Server:
-    def __init__(self) -> None:
-        self.process: subprocess.Popen | None = None
-        self.log: collections.deque[str] = collections.deque(maxlen=500)
-        self.info: dict[str, str] = {}
+    def __init__(self):
+        self.proc = None
+        self.log = collections.deque(maxlen=500)
+        self.info = {}
 
     @property
-    def running(self) -> bool:
-        return self.process is not None and self.process.poll() is None
+    def running(self):
+        return self.proc is not None and self.proc.poll() is None
 
-    def _read(self, process: subprocess.Popen) -> None:
-        for line in process.stdout:
+    def _read(self, proc):
+        for line in proc.stdout:
             text = line.strip()
             for prefix, key in FIELDS.items():
                 if text.startswith(prefix):
-                    value = text[len(prefix):].strip()
-                    if not value.startswith("("):
-                        self.info[key] = value
+                    val = text[len(prefix):].strip()
+                    if not val.startswith("("):
+                        self.info[key] = val
                     break
             else:
                 if "Authorization: Bearer" not in text:
                     self.log.append(text)
 
-    def _watch(self, process: subprocess.Popen) -> None:
-        process.wait()
-        if os.name != "nt":  # the tunnel must not outlive a crashed server
+    def _watch(self, proc):
+        proc.wait()
+        if os.name != "nt":  # don't leave cloudflared hanging around if server dies
             try:
-                os.killpg(process.pid, signal.SIGTERM)
+                os.killpg(proc.pid, signal.SIGTERM)
             except OSError:
                 pass
 
-    def start(self, flags: list[str]) -> bool:
+    def start(self, flags):
         config_store.ensure()
         self.log.clear()
         self.info = {}
-        # Its own process group: Ctrl+C at the prompt is handled by this app.
-        options = ({"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt"
-                   else {"start_new_session": True})
-        self.process = subprocess.Popen(
+        # separate proc group so Ctrl+C kills cleanly
+        opts = ({"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt"
+                else {"start_new_session": True})
+        self.proc = subprocess.Popen(
             [sys.executable, "-u", str(SERVER), "--mcp-config", str(config_store.CONFIG), *flags],
             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
             text=True, encoding="utf-8", errors="replace",
-            env={**os.environ, "PYTHONIOENCODING": "utf-8"}, **options)
-        reader = threading.Thread(target=self._read, args=(self.process,), daemon=True)
+            env={**os.environ, "PYTHONIOENCODING": "utf-8"}, **opts)
+        reader = threading.Thread(target=self._read, args=(self.proc,), daemon=True)
         reader.start()
-        threading.Thread(target=self._watch, args=(self.process,), daemon=True).start()
+        threading.Thread(target=self._watch, args=(self.proc,), daemon=True).start()
         deadline = time.time() + 60
         while time.time() < deadline and self.running:
             if "token" in self.info:
@@ -107,68 +104,66 @@ class Server:
         return False
 
     @staticmethod
-    def _signal(process: subprocess.Popen, number: int) -> None:
+    def _signal(proc, sig):
         try:
-            os.killpg(process.pid, number)
-        except OSError:  # it ended on its own meanwhile
+            os.killpg(proc.pid, sig)
+        except OSError:
             pass
 
-    def stop(self) -> None:
-        process = self.process
-        if process is None:
+    def stop(self):
+        proc = self.proc
+        if proc is None:
             return
-        if process.poll() is None:
-            if os.name == "nt":  # /T also ends cloudflared and the app servers
-                subprocess.run(["taskkill", "/T", "/F", "/PID", str(process.pid)], capture_output=True)
+        if proc.poll() is None:
+            if os.name == "nt":  # /T kills the child tree (cloudflared etc)
+                subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], capture_output=True)
             else:
-                self._signal(process, signal.SIGTERM)
+                self._signal(proc, signal.SIGTERM)
             try:
-                process.wait(timeout=15)
+                proc.wait(timeout=15)
             except subprocess.TimeoutExpired:
                 if os.name == "nt":
-                    process.kill()
+                    proc.kill()
                 else:
-                    self._signal(process, signal.SIGKILL)
-        self.process = None
+                    self._signal(proc, signal.SIGKILL)
+        self.proc = None
 
 
-def apps() -> None:
-    for number, (name, spec) in enumerate(config_store.servers().items(), 1):
+def apps():
+    for i, (name, spec) in enumerate(config_store.servers().items(), 1):
         state = "ON " if config_store.is_enabled(spec) else "off"
         target = spec.get("url") or " ".join([spec["command"], *spec.get("args", [])])
-        print(f"  {number}. [{state}] {name:<12} {target}")
+        print(f"  {i}. [{state}] {name:<12} {target}")
 
 
-def resolve(words: list[str]) -> list[str]:
-    """Accept app numbers from the list as well as names."""
+def resolve(words):
     names = list(config_store.servers())
     return [names[int(w) - 1] if w.isdigit() and 0 < int(w) <= len(names) else w for w in words]
 
 
-def copy(text: str) -> bool:
+def copy(text):
     for tool in (["clip"], ["pbcopy"], ["wl-copy"], ["xclip", "-selection", "clipboard"]):
         if shutil.which(tool[0]):
             return subprocess.run(tool, input=text, text=True).returncode == 0
     return False
 
 
-def connect(server: Server, reveal: bool) -> None:
+def connect(server, reveal):
     for key, label in LABELS.items():
         if key in server.info:
-            value = server.info[key]
+            val = server.info[key]
             if key in ("secret", "token") and not reveal:
-                value = "********  (copy " + key + ")"
-            print(f"  {label:<15}: {value}")
+                val = "********  (copy " + key + ")"
+            print(f"  {label:<15}: {val}")
 
 
-def run_command(server: Server, words: list[str]) -> bool:
-    """Run one command. Returns False when the user wants to quit."""
-    command, rest = words[0].lower(), words[1:]
-    if command in ("quit", "exit", "q"):
+def run_cmd(server, words):
+    cmd, rest = words[0].lower(), words[1:]
+    if cmd in ("quit", "exit", "q"):
         return False
-    if command in ("help", "?"):
+    if cmd in ("help", "?"):
         print(HELP)
-    elif command == "start":
+    elif cmd == "start":
         if server.running:
             print("  Already running.")
         elif set(rest) - {"view-only", "local"}:
@@ -183,41 +178,41 @@ def run_command(server: Server, words: list[str]) -> bool:
             else:
                 print("\n".join(f"  {line}" for line in list(server.log)[-15:]))
                 print("  The server did not start.")
-    elif command == "stop":
+    elif cmd == "stop":
         server.stop()
         print("  Stopped.")
-    elif command == "status":
+    elif cmd == "status":
         print("  Server: " + ("running" if server.running else "stopped"))
         apps()
-    elif command == "connect":
+    elif cmd == "connect":
         if server.running:
             connect(server, rest == ["show"])
         else:
             print("  Start the server first.")
-    elif command == "copy" and len(rest) == 1:
-        value = server.info.get(rest[0]) if server.running else None
-        if not value:
+    elif cmd == "copy" and len(rest) == 1:
+        val = server.info.get(rest[0]) if server.running else None
+        if not val:
             print("  Nothing to copy. Use url, id, secret or token while running.")
         else:
-            print("  Copied." if copy(value) else "  No clipboard tool found; use 'connect show'.")
-    elif command == "logs":
-        count = int(rest[0]) if rest and rest[0].isdigit() else 20
-        print("\n".join(f"  {line}" for line in list(server.log)[-count:]) or "  (empty)")
-    elif command == "apps":
+            print("  Copied." if copy(val) else "  No clipboard tool found; use 'connect show'.")
+    elif cmd == "logs":
+        n = int(rest[0]) if rest and rest[0].isdigit() else 20
+        print("\n".join(f"  {line}" for line in list(server.log)[-n:]) or "  (empty)")
+    elif cmd == "apps":
         apps()
-    elif command in ("on", "off") and rest:
-        config_store.set_enabled(resolve(rest), command == "on")
+    elif cmd in ("on", "off") and rest:
+        config_store.set_enabled(resolve(rest), cmd == "on")
         apps()
-    elif command == "only" and len(rest) == 1:
+    elif cmd == "only" and len(rest) == 1:
         config_store.set_enabled(resolve(rest), True, only=True)
         apps()
-    elif command == "add" and len(rest) >= 3 and rest[1] == "--":
+    elif cmd == "add" and len(rest) >= 3 and rest[1] == "--":
         config_store.add(rest[0], {"command": rest[2], "args": rest[3:]})
         apps()
-    elif command == "add" and len(rest) == 3 and rest[1] == "--url":
+    elif cmd == "add" and len(rest) == 3 and rest[1] == "--url":
         config_store.add(rest[0], {"url": rest[2]})
         apps()
-    elif command == "remove" and len(rest) == 1:
+    elif cmd == "remove" and len(rest) == 1:
         config_store.remove(resolve(rest)[0])
         apps()
     else:
@@ -225,20 +220,20 @@ def run_command(server: Server, words: list[str]) -> bool:
     return True
 
 
-def split(line: str) -> list[str]:
-    windows = os.name == "nt"  # keep backslashes in Windows paths
-    words = shlex.split(line, posix=not windows)
-    return [w.strip('"') for w in words] if windows else words
+def split(line):
+    win = os.name == "nt"  # keep backslashes on windows
+    words = shlex.split(line, posix=not win)
+    return [w.strip('"') for w in words] if win else words
 
 
-def main() -> None:
+def main():
     server = Server()
     atexit.register(server.stop)
 
-    def leave(*_args) -> None:
+    def leave(*_args):
         sys.exit(0)
 
-    for name in ("SIGTERM", "SIGHUP"):  # closing the terminal must close the tunnel
+    for name in ("SIGTERM", "SIGHUP"):
         if hasattr(signal, name):
             signal.signal(getattr(signal, name), leave)
 
@@ -248,7 +243,6 @@ def main() -> None:
         apps()
     except (OSError, ValueError) as exc:
         print(f"  Error in {config_store.CONFIG.name}: {exc}")
-    was_running = False
     while True:
         was_running = server.running
         try:
@@ -256,9 +250,8 @@ def main() -> None:
             if was_running and not server.running:
                 print("  The server had stopped. Type 'logs' to see why.")
             words = split(line)
-            if words and not run_command(server, words):
+            if words and not run_cmd(server, words):
                 break
-            was_running = server.running
         except (KeyboardInterrupt, EOFError):
             print()
             break

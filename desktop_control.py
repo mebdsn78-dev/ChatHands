@@ -1,17 +1,5 @@
-"""
-Desktop control tools for the MCP server: screen viewing with a model-driven zoom,
-mouse and keyboard control, and text fallbacks for models without image input.
-
-Coordinates: every screenshot/zoom creates a "view" (view_id). The x, y passed to
-mouse tools are pixels inside that view's image (the latest one by default); the
-server maps them to real screen coordinates, so clicking works while zoomed and on
-HiDPI/Retina or scaled displays.
-
-Safety: push the mouse into the top-left corner of the primary screen to block all
-mouse/keyboard actions until you move it away.
-"""
-
-from __future__ import annotations
+# screen capture, zoom, mouse/kb, and text fallbacks
+# top-left corner of primary screen = kill switch
 
 import base64
 import functools
@@ -28,7 +16,7 @@ from typing import Optional
 from PIL import Image as PILImage
 from PIL import ImageDraw
 
-try:  # SDK v2 hides exception text from the model unless it is a ToolError.
+try:
     from mcp.server.mcpserver.exceptions import ToolError
 except ImportError:
     try:
@@ -41,7 +29,7 @@ MAX_VIEWS = 6
 FAILSAFE_PX = 2
 
 if sys.platform == "win32":
-    # Make screen capture and mouse coordinates agree when Windows scaling is on.
+    # without this, screenshot coords and mouse coords drift badly with windows scaling
     import ctypes
 
     try:
@@ -53,13 +41,13 @@ if sys.platform == "win32":
 @dataclass
 class View:
     id: int
-    left: int          # captured region, in screen (mouse) coordinates
+    left: int
     top: int
     width: int
     height: int
-    image: PILImage.Image  # what the model sees (without grid)
+    image: PILImage.Image
 
-    def to_screen(self, x: int, y: int) -> tuple[int, int]:
+    def to_screen(self, x, y):
         w, h = self.image.size
         if not (0 <= x < w and 0 <= y < h):
             raise ValueError(f"({x}, {y}) is outside view {self.id} ({w}x{h}).")
@@ -68,7 +56,7 @@ class View:
 
 
 _lock = threading.RLock()
-_views: "OrderedDict[int, View]" = OrderedDict()
+_views = OrderedDict()
 _ids = itertools.count(1)
 
 
@@ -78,12 +66,12 @@ def _mss():
     return getattr(mss, "MSS", None)() if hasattr(mss, "MSS") else mss.mss()
 
 
-def _monitors() -> list[dict]:
+def _monitors():
     with _mss() as sct:
         return [dict(m) for m in sct.monitors]
 
 
-def _primary() -> dict:
+def _primary():
     mons = _monitors()
     return mons[1] if len(mons) > 1 else mons[0]
 
@@ -94,18 +82,16 @@ def _mouse():
     return Controller()
 
 
-def _capture(region: dict) -> View:
-    """Grab a screen region, scale it for the model and remember it as a new view."""
+def _capture(region):
     with _mss() as sct:
         raw = sct.grab(region)
         img = PILImage.frombytes("RGB", raw.size, raw.bgra, "raw", "BGRX")
 
-    # Full screens are only shrunk; small (zoomed) regions are enlarged.
     out_w = MAX_WIDTH if region["width"] < MAX_WIDTH else min(img.width, MAX_WIDTH)
     out_h = max(1, round(out_w * region["height"] / region["width"]))
     img = img.resize((out_w, out_h), PILImage.LANCZOS)
 
-    # Screenshots don't include the cursor, so draw a marker where it is.
+    # mss doesn't capture the cursor so draw a rough red target where it is
     try:
         mx, my = _mouse().position
         cx = (mx - region["left"]) * out_w / region["width"]
@@ -116,7 +102,7 @@ def _capture(region: dict) -> View:
             d.line([cx - 14, cy, cx - 4, cy], fill=(255, 0, 0), width=2)
             d.line([cx, cy - 14, cx, cy - 4], fill=(255, 0, 0), width=2)
     except Exception:
-        pass  # no mouse backend: still return the screenshot
+        pass  # no mouse backend, still return the image
 
     view = View(next(_ids), region["left"], region["top"],
                 region["width"], region["height"], img)
@@ -126,7 +112,7 @@ def _capture(region: dict) -> View:
     return view
 
 
-def _view(view_id: Optional[int]) -> View:
+def _view(view_id):
     if not _views:
         if view_id is None:
             return _capture(_primary())
@@ -138,7 +124,7 @@ def _view(view_id: Optional[int]) -> View:
     return _views[view_id]
 
 
-def _with_grid(img: PILImage.Image, step: int = 100) -> PILImage.Image:
+def _with_grid(img, step=100):
     out = img.copy()
     d = ImageDraw.Draw(out)
     for x in range(0, out.width, step):
@@ -150,21 +136,20 @@ def _with_grid(img: PILImage.Image, step: int = 100) -> PILImage.Image:
     return out
 
 
-def _encode(img: PILImage.Image, fmt: str = "jpeg", quality: int = 80) -> bytes:
+def _encode(img, fmt="jpeg", quality=80):
     buf = io.BytesIO()
     img.save(buf, format=fmt.upper(), quality=quality, optimize=True)
     return buf.getvalue()
 
 
-def _describe(view: View) -> str:
+def _describe(view):
     w, h = view.image.size
     return (f"view_id={view.id} image={w}x{h} "
             f"screen_region=(left={view.left}, top={view.top}, {view.width}x{view.height}). "
             "Mouse tools use pixel coordinates of this image.")
 
 
-def _zoom_region(view: View, x: int, y: int, factor: float) -> dict:
-    """Region of size view/factor centred on (x, y), kept inside the parent view."""
+def _zoom_region(view, x, y, factor):
     factor = max(1.0, min(float(factor), 10.0))
     sx, sy = view.to_screen(x, y)
     w = max(32, int(view.width / factor))
@@ -175,7 +160,7 @@ def _zoom_region(view: View, x: int, y: int, factor: float) -> dict:
     return {"left": left, "top": top, "width": w, "height": h}
 
 
-def _ocr(view: View, languages: str) -> list[str]:
+def _ocr(view, languages):
     try:
         import pytesseract
 
@@ -187,15 +172,14 @@ def _ocr(view: View, languages: str) -> list[str]:
         ) from exc
     use = "+".join(l for l in languages.split("+") if l in installed) or "eng"
 
-    # Upscaling noticeably improves OCR of small UI fonts.
-    scale = 2
+    scale = 2  # 2x upscale helps a lot on tiny UI text
     big = view.image.convert("L").resize(
         (view.image.width * scale, view.image.height * scale), PILImage.LANCZOS)
     data = pytesseract.image_to_data(
         big, lang=use, config="--psm 11", output_type=pytesseract.Output.DICT)
 
-    # Join neighbouring words into phrases ("Save As"), split at wide gaps.
-    phrases: list[dict] = []
+    # glue nearby words back together so buttons show up as one line
+    phrases = []
     for i, word in enumerate(data["text"]):
         if not word.strip() or float(data["conf"][i]) < 40:
             continue
@@ -215,8 +199,8 @@ def _ocr(view: View, languages: str) -> list[str]:
             + " ".join(p["words"]) for p in phrases]
 
 
-def _brightness_map(img: PILImage.Image, cols: int = 96) -> str:
-    rows = max(1, round(cols * img.height / img.width / 2))  # chars are ~2:1
+def _brightness_map(img, cols=96):
+    rows = max(1, round(cols * img.height / img.width / 2))
     small = img.convert("L").resize((cols, rows), PILImage.BOX)
     ramp = " .:-=+*#%@"
     px = small.load()
@@ -229,41 +213,35 @@ FAILSAFE_MESSAGE = ("FAILSAFE: the user parked the mouse in the top-left corner.
                     "Stop and wait; do not retry until the user moves it.")
 
 
-def _in_corner(mx: int, my: int, p: dict) -> bool:
+def _in_corner(mx, my, p):
     return 0 <= mx - p["left"] <= FAILSAFE_PX and 0 <= my - p["top"] <= FAILSAFE_PX
 
 
-def _check_failsafe() -> None:
+def _check_failsafe():
     if _in_corner(*_mouse().position, _primary()):
         raise RuntimeError(FAILSAFE_MESSAGE)
 
 
-def failsafe_engaged() -> bool:
-    """Kill switch check for tools that do not use the mouse (shell, files,
-    gateway). Returns False where the pointer cannot be read (no display),
-    so those tools keep working on headless machines."""
+def failsafe_engaged():
     try:
         return _in_corner(*_mouse().position, _primary())
     except Exception:
         return False
 
 
-def _contains(m: dict, x: int, y: int) -> bool:
+def _contains(m, x, y):
     return (m["left"] <= x < m["left"] + m["width"]
             and m["top"] <= y < m["top"] + m["height"])
 
 
-def _monitor_at(x: int, y: int) -> dict:
-    """The monitor holding a screen point, or the primary one."""
+def _monitor_at(x, y):
     for m in _monitors()[1:]:
         if _contains(m, x, y):
             return m
     return _primary()
 
 
-def _current_monitor() -> dict:
-    """The monitor the model is working on: the one holding the latest view,
-    or the one under the pointer if that view spans several monitors."""
+def _current_monitor():
     if _views:
         v = next(reversed(_views.values()))
         for m in _monitors()[1:]:
@@ -272,12 +250,11 @@ def _current_monitor() -> dict:
                 return m
     try:
         return _monitor_at(*_mouse().position)
-    except Exception:  # no mouse backend: screen reading must still work
+    except Exception:
         return _primary()
 
 
-def _safe_point(view: View, x: int, y: int) -> tuple[int, int]:
-    """Map to screen coordinates, never landing on the failsafe corner itself."""
+def _safe_point(view, x, y):
     sx, sy = view.to_screen(x, y)
     p = _primary()
     if abs(sx - p["left"]) <= FAILSAFE_PX and abs(sy - p["top"]) <= FAILSAFE_PX:
@@ -285,7 +262,7 @@ def _safe_point(view: View, x: int, y: int) -> tuple[int, int]:
     return sx, sy
 
 
-def _button(name: str):
+def _button(name):
     from pynput.mouse import Button
 
     try:
@@ -294,7 +271,7 @@ def _button(name: str):
         raise ValueError("button must be 'left', 'right' or 'middle'.") from None
 
 
-def _key(name: str):
+def _key(name):
     from pynput.keyboard import Key
 
     aliases = {"control": "ctrl", "win": "cmd", "super": "cmd", "meta": "cmd",
@@ -310,24 +287,23 @@ def _key(name: str):
     raise ValueError(f"Unknown key: {name!r}")
 
 
-def _type_text(text: str) -> None:
+def _type_text(text):
     if sys.platform.startswith("linux"):
         _type_x11(text)
         return
     from pynput.keyboard import Controller
 
-    keyboard = Controller()
-    for i, char in enumerate(text):
+    kb = Controller()
+    for i, ch in enumerate(text):
         if i % 20 == 0:
             _check_failsafe()
-        keyboard.type(char)
+        kb.type(ch)
         time.sleep(0.01)
 
 
-def _type_x11(text: str) -> None:
-    """Type on X11 by binding all needed characters to unused keys *before* typing.
-    Remapping one key per character (as pynput does) garbles Arabic and other
-    non-Latin text, because apps read the new mapping too late."""
+def _type_x11(text):
+    # bind all needed keycodes before sending events; pynput remaps one at a time
+    # and apps read the mapping too late, which scrambles Arabic/non-ASCII
     from Xlib import X, display
     from Xlib.ext import xtest
 
@@ -339,7 +315,7 @@ def _type_x11(text: str) -> None:
         dpy.close()
         raise RuntimeError("No unused keycode available for typing.")
 
-    def keysym(c: str) -> int:
+    def keysym(c):
         special = {"\n": 0xFF0D, "\t": 0xFF09}
         return special.get(c) or (ord(c) if ord(c) < 256 else 0x01000000 | ord(c))
 
@@ -347,8 +323,7 @@ def _type_x11(text: str) -> None:
     try:
         while pos < len(text):
             _check_failsafe()
-            # Longest next piece whose distinct characters fit on the spare keys.
-            keys: dict[str, int] = {}
+            keys = {}
             end = pos
             while end < len(text) and end - pos < 100:
                 if text[end] not in keys:
@@ -356,16 +331,16 @@ def _type_x11(text: str) -> None:
                         break
                     keys[text[end]] = spare[len(keys)]
                 end += 1
-            for char, code in keys.items():
-                dpy.change_keyboard_mapping(code, [(keysym(char), keysym(char))])
+            for ch, code in keys.items():
+                dpy.change_keyboard_mapping(code, [(keysym(ch), keysym(ch))])
             dpy.sync()
             time.sleep(0.3)
-            for char in text[pos:end]:
-                xtest.fake_input(dpy, X.KeyPress, keys[char])
-                xtest.fake_input(dpy, X.KeyRelease, keys[char])
+            for ch in text[pos:end]:
+                xtest.fake_input(dpy, X.KeyPress, keys[ch])
+                xtest.fake_input(dpy, X.KeyRelease, keys[ch])
                 dpy.sync()
                 time.sleep(0.01)
-            time.sleep(0.3)  # let the app consume the keys before remapping
+            time.sleep(0.3)  # give the app a moment before reusing keycodes
             pos = end
     finally:
         for code in spare:
@@ -374,11 +349,8 @@ def _type_x11(text: str) -> None:
         dpy.close()
 
 
-def register(mcp, image_cls, allow_control: bool = True) -> None:
-    """Register screen tools (and, unless view-only, mouse/keyboard tools)."""
-
+def register(mcp, image_cls, allow_control=True):
     def tool(fn):
-        # Plain content output: these tools mix text and images.
         @functools.wraps(fn)
         def wrapper(*args, **kwargs):
             try:
@@ -388,7 +360,7 @@ def register(mcp, image_cls, allow_control: bool = True) -> None:
 
         return mcp.tool(structured_output=False)(wrapper)
 
-    def shot(view: View, grid: bool = False) -> list:
+    def shot(view, grid=False):
         img = _with_grid(view.image) if grid else view.image
         return [_describe(view), image_cls(data=_encode(img), format="jpeg")]
 
@@ -456,14 +428,13 @@ def register(mcp, image_cls, allow_control: bool = True) -> None:
     if not allow_control:
         return
 
-    def done(message: str, screenshot: bool,
-             point: Optional[tuple[int, int]] = None) -> list:
-        print(f"[CONTROL] {message}", flush=True)
+    def done(msg, screenshot, point=None):
+        print(f"[CONTROL] {msg}", flush=True)
         if not screenshot:
-            return [message]
-        time.sleep(0.5)  # let the UI react
+            return [msg]
+        time.sleep(0.5)
         region = _monitor_at(*point) if point else _current_monitor()
-        return [message, *shot(_capture(region))]
+        return [msg, *shot(_capture(region))]
 
     @tool
     def mouse_move(x: int, y: int, view_id: Optional[int] = None,
@@ -540,13 +511,13 @@ def register(mcp, image_cls, allow_control: bool = True) -> None:
         parsed = [_key(part) for part in keys.split("+")]
         with _lock:
             _check_failsafe()
-            keyboard, held = Controller(), []
+            kb, held = Controller(), []
             try:
-                for key in parsed:
-                    keyboard.press(key)
-                    held.append(key)
+                for k in parsed:
+                    kb.press(k)
+                    held.append(k)
                     time.sleep(0.02)
             finally:
-                for key in reversed(held):
-                    keyboard.release(key)
+                for k in reversed(held):
+                    kb.release(k)
             return done(f"Pressed {keys}.", screenshot)

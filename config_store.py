@@ -1,7 +1,3 @@
-"""Read and change mcp_servers.json. Shared by the terminal app and the server."""
-
-from __future__ import annotations
-
 import json
 import os
 import sys
@@ -10,9 +6,8 @@ from pathlib import Path
 CONFIG = Path(__file__).resolve().with_name("mcp_servers.json")
 
 
-def presets() -> dict:
-    """Ready-made entries, all turned off until the user enables them."""
-    roblox = None  # Roblox Studio has no Linux version
+def presets():
+    roblox = None  # Roblox Studio doesn't ship on Linux
     if sys.platform == "darwin":
         roblox = {"command": "/Applications/RobloxStudio.app/Contents/MacOS/StudioMCP"}
     elif sys.platform == "win32":
@@ -23,7 +18,7 @@ def presets() -> dict:
     return {name: {**spec, "disabled": True} for name, spec in found.items() if spec}
 
 
-def load(path: str | Path = CONFIG) -> dict:
+def load(path=CONFIG):
     data = json.loads(Path(path).expanduser().read_text(encoding="utf-8-sig"))
     servers = data.get("mcpServers") if isinstance(data, dict) else None
     if not isinstance(servers, dict):
@@ -34,30 +29,28 @@ def load(path: str | Path = CONFIG) -> dict:
     return data
 
 
-def save(data: dict, path: str | Path = CONFIG) -> None:
+def save(data, path=CONFIG):
     path = Path(path)
-    temp = path.with_name(path.name + ".tmp")
-    temp.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    os.replace(temp, path)  # the running server never sees a half-written file
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    os.replace(tmp, path)  # atomic swap so running server doesn't read half a file
 
 
-def ensure(path: str | Path = CONFIG) -> None:
+def ensure(path=CONFIG):
     if not Path(path).exists():
         save({"mcpServers": presets()}, path)
 
 
-def servers(path: str | Path = CONFIG) -> dict[str, dict]:
+def servers(path=CONFIG):
     ensure(path)
     return load(path)["mcpServers"]
 
 
-def is_enabled(spec: dict) -> bool:
+def is_enabled(spec):
     return not spec.get("disabled", False)
 
 
-def set_enabled(names: list[str], enabled: bool, path: str | Path = CONFIG,
-                only: bool = False) -> None:
-    """Turn servers on or off. With only=True every other server is turned off."""
+def set_enabled(names, enabled, path=CONFIG, only=False):
     ensure(path)
     data = load(path)
     table = data["mcpServers"]
@@ -72,7 +65,7 @@ def set_enabled(names: list[str], enabled: bool, path: str | Path = CONFIG,
     save(data, path)
 
 
-def add(name: str, spec: dict, path: str | Path = CONFIG) -> None:
+def add(name, spec, path=CONFIG):
     ensure(path)
     data = load(path)
     if not name.strip() or name in data["mcpServers"]:
@@ -81,7 +74,7 @@ def add(name: str, spec: dict, path: str | Path = CONFIG) -> None:
     save(data, path)
 
 
-def remove(name: str, path: str | Path = CONFIG) -> None:
+def remove(name, path=CONFIG):
     ensure(path)
     data = load(path)
     if data["mcpServers"].pop(name, None) is None:
