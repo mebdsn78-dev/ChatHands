@@ -270,7 +270,10 @@ def _current_monitor() -> dict:
             if _contains(m, v.left, v.top) and \
                     _contains(m, v.left + v.width - 1, v.top + v.height - 1):
                 return m
-    return _monitor_at(*_mouse().position)
+    try:
+        return _monitor_at(*_mouse().position)
+    except Exception:  # no mouse backend: screen reading must still work
+        return _primary()
 
 
 def _safe_point(view: View, x: int, y: int) -> tuple[int, int]:

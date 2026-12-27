@@ -178,6 +178,8 @@ def run_command(server: Server, words: list[str]) -> bool:
             print("  Starting...")
             if server.start(flags):
                 connect(server, False)
+                if "view-only" in rest:
+                    print("  View-only: apps are not connected, even if listed as ON.")
             else:
                 print("\n".join(f"  {line}" for line in list(server.log)[-15:]))
                 print("  The server did not start.")

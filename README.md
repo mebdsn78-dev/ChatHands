@@ -20,7 +20,7 @@ Most computer-use setups require paid developer tiers, API credits, or heavyweig
 
 - **Tested on Claude** (standard web/chat interface, no Claude Code subscription required)
 - **Tested on Gemini** (custom MCP connector on eligible 18+ accounts)
-- **100% free & open source** (MIT licensed, 7 Python dependencies)
+- **100% free & open source** (MIT licensed)
 
 The main limits you'll hit are each platform's own free-tier message and usage windows.
 
