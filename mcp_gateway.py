@@ -14,6 +14,7 @@ Instead of exposing hundreds of tools at once, three tools are registered
 from __future__ import annotations
 
 import asyncio
+import importlib.util
 import json
 import os
 import threading
@@ -25,6 +26,7 @@ from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import get_default_environment, stdio_client
 
 import config_store
+import desktop_control
 
 try:
     from mcp.server.mcpserver.exceptions import ToolError
@@ -58,15 +60,17 @@ async def _transport(spec: dict):
             yield streams[0], streams[1]
         return
 
-    try:  # SDK v2
-        import httpx2
-        from mcp.client.streamable_http import streamable_http_client
-    except ImportError:  # SDK v1
+    # Decide by the SDK itself: late v1 releases also have streamable_http_client,
+    # but it expects an httpx client, not httpx2.
+    if importlib.util.find_spec("mcp.server.mcpserver") is None:  # SDK v1
         from mcp.client.streamable_http import streamablehttp_client
 
         async with streamablehttp_client(spec["url"], headers=headers) as streams:
             yield streams[0], streams[1]
         return
+
+    import httpx2  # installed by SDK v2
+    from mcp.client.streamable_http import streamable_http_client
 
     async with httpx2.AsyncClient(headers=headers, timeout=CALL_TIMEOUT) as http:
         async with streamable_http_client(spec["url"], http_client=http) as streams:
@@ -267,6 +271,8 @@ def register(mcp, gateway: Gateway) -> None:
     @tool
     async def mcp_call(server: str, tool: str, arguments: Optional[dict] = None) -> list:
         """Run a tool of another MCP server. Check its parameters with mcp_tools first."""
+        if desktop_control.failsafe_engaged():
+            raise ToolError(desktop_control.FAILSAFE_MESSAGE)
         print(f"[GATEWAY] {server}.{tool}", flush=True)
         result = await gateway.request(server, "call_tool", tool, arguments or {})
         content = list(result.content)

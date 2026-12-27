@@ -35,7 +35,7 @@ Usage:
   python mcp_tunnel_server.py --root none
   python mcp_tunnel_server.py --redirect-uri "https://..."
   python mcp_tunnel_server.py --no-tunnel
-  python mcp_tunnel_server.py --view-only
+  python mcp_tunnel_server.py --view-only   (no control, shell, writes or gateway)
 
 Keep desktop_control.py in the same folder as this file.
 """
@@ -709,6 +709,14 @@ def build_mcp_server(
 
     mcp = MCPServer("ChatHands", **init_kwargs)
 
+    def control_tool(fn):
+        """Register a tool that can change the computer; skipped in view-only."""
+        return mcp.tool()(fn) if allow_control else fn
+
+    def check_stop() -> None:
+        if desktop_control.failsafe_engaged():
+            raise desktop_control.ToolError(desktop_control.FAILSAFE_MESSAGE)
+
     @mcp.tool()
     def get_system_info() -> dict:
         """Return basic information about the host device and server configuration."""
@@ -721,13 +729,15 @@ def build_mcp_server(
             "home_dir": str(Path.home()),
             "cwd": str(Path.cwd()),
             "allowed_root": str(root_dir.resolve()) if root_dir else "unrestricted",
+            "view_only": not allow_control,
         }
 
-    @mcp.tool()
+    @control_tool
     def run_command(command: str, cwd: Optional[str] = None, timeout: int = 30) -> dict:
         """
         Execute a shell command on the host machine and return stdout, stderr, and exit code.
         """
+        check_stop()
         work_dir = resolve_safe_path(cwd, root_dir) if cwd else (root_dir or Path.cwd())
         if not work_dir.is_dir():
             raise NotADirectoryError(f"Working directory does not exist: {work_dir}")
@@ -741,13 +751,21 @@ def build_mcp_server(
                 stdin=subprocess.DEVNULL, stdout=out, stderr=err,
                 start_new_session=os.name != "nt",
             )
-            timed_out = False
-            try:
-                proc.wait(timeout=clamped_timeout)
-            except subprocess.TimeoutExpired:
-                timed_out = True
-                kill_tree(proc)
-                proc.wait()
+            timed_out = stopped = False
+            deadline = time.monotonic() + clamped_timeout
+            while proc.poll() is None:
+                timed_out = time.monotonic() >= deadline
+                stopped = desktop_control.failsafe_engaged()
+                if timed_out or stopped:
+                    kill_tree(proc)
+                    proc.wait()
+                    break
+                try:
+                    proc.wait(timeout=0.2)
+                except subprocess.TimeoutExpired:
+                    pass
+            if stopped:
+                raise desktop_control.ToolError(desktop_control.FAILSAFE_MESSAGE)
 
             def tail(fh, limit: int) -> str:
                 fh.seek(max(0, fh.seek(0, os.SEEK_END) - limit))
@@ -802,9 +820,10 @@ def build_mcp_server(
             return data[:limit] + f"\n\n[Truncated at {limit} characters]"
         return data
 
-    @mcp.tool()
+    @control_tool
     def write_file(path: str, content: str, append: bool = False) -> str:
         """Write or append UTF-8 text content to a file (creates parent directories)."""
+        check_stop()
         target = resolve_safe_path(path, root_dir)
         target.parent.mkdir(parents=True, exist_ok=True)
         mode = "a" if append else "w"
@@ -926,7 +945,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--view-only",
         action="store_true",
-        help="Expose screen viewing but no mouse/keyboard tools.",
+        help="Read-only: no mouse, keyboard, shell, file writing or gateway.",
     )
     parser.add_argument(
         "--mcp-config",
@@ -954,7 +973,8 @@ def main() -> None:
 
     cf_proc: Optional[subprocess.Popen] = None
     gateway = None
-    if args.mcp_config:
+    # A gateway tool can do anything, so view-only never connects one.
+    if args.mcp_config and not args.view_only:
         try:
             gateway = mcp_gateway.Gateway(args.mcp_config)
         except (OSError, ValueError) as exc:

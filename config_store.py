@@ -1,4 +1,4 @@
-"""Read and change mcp_servers.json. Shared by the terminal app, the GUI and the server."""
+"""Read and change mcp_servers.json. Shared by the terminal app and the server."""
 
 from __future__ import annotations
 
@@ -12,13 +12,15 @@ CONFIG = Path(__file__).resolve().with_name("mcp_servers.json")
 
 def presets() -> dict:
     """Ready-made entries, all turned off until the user enables them."""
+    roblox = None  # Roblox Studio has no Linux version
     if sys.platform == "darwin":
         roblox = {"command": "/Applications/RobloxStudio.app/Contents/MacOS/StudioMCP"}
-    else:
+    elif sys.platform == "win32":
         roblox = {"command": "cmd.exe", "args": ["/c", "%LOCALAPPDATA%\\Roblox\\mcp.bat"]}
     blender = {"command": "uvx", "args": ["mcp-for-blender"],
                "env": {"DISABLE_TELEMETRY": "true"}}
-    return {"blender": {**blender, "disabled": True}, "roblox": {**roblox, "disabled": True}}
+    found = {"blender": blender, "roblox": roblox}
+    return {name: {**spec, "disabled": True} for name, spec in found.items() if spec}
 
 
 def load(path: str | Path = CONFIG) -> dict:

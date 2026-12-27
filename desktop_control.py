@@ -225,14 +225,52 @@ def _brightness_map(img: PILImage.Image, cols: int = 96) -> str:
         for r in range(rows))
 
 
+FAILSAFE_MESSAGE = ("FAILSAFE: the user parked the mouse in the top-left corner. "
+                    "Stop and wait; do not retry until the user moves it.")
+
+
+def _in_corner(mx: int, my: int, p: dict) -> bool:
+    return 0 <= mx - p["left"] <= FAILSAFE_PX and 0 <= my - p["top"] <= FAILSAFE_PX
+
+
 def _check_failsafe() -> None:
-    mx, my = _mouse().position
-    p = _primary()
-    if mx - p["left"] <= FAILSAFE_PX and my - p["top"] <= FAILSAFE_PX \
-            and mx >= p["left"] and my >= p["top"]:
-        raise RuntimeError(
-            "FAILSAFE: the user parked the mouse in the top-left corner. "
-            "Stop and wait; do not retry until the user moves it.")
+    if _in_corner(*_mouse().position, _primary()):
+        raise RuntimeError(FAILSAFE_MESSAGE)
+
+
+def failsafe_engaged() -> bool:
+    """Kill switch check for tools that do not use the mouse (shell, files,
+    gateway). Returns False where the pointer cannot be read (no display),
+    so those tools keep working on headless machines."""
+    try:
+        return _in_corner(*_mouse().position, _primary())
+    except Exception:
+        return False
+
+
+def _contains(m: dict, x: int, y: int) -> bool:
+    return (m["left"] <= x < m["left"] + m["width"]
+            and m["top"] <= y < m["top"] + m["height"])
+
+
+def _monitor_at(x: int, y: int) -> dict:
+    """The monitor holding a screen point, or the primary one."""
+    for m in _monitors()[1:]:
+        if _contains(m, x, y):
+            return m
+    return _primary()
+
+
+def _current_monitor() -> dict:
+    """The monitor the model is working on: the one holding the latest view,
+    or the one under the pointer if that view spans several monitors."""
+    if _views:
+        v = next(reversed(_views.values()))
+        for m in _monitors()[1:]:
+            if _contains(m, v.left, v.top) and \
+                    _contains(m, v.left + v.width - 1, v.top + v.height - 1):
+                return m
+    return _monitor_at(*_mouse().position)
 
 
 def _safe_point(view: View, x: int, y: int) -> tuple[int, int]:
@@ -375,7 +413,7 @@ def register(mcp, image_cls, allow_control: bool = True) -> None:
         """For models WITHOUT image input (or to locate text): OCR a view and list
         each phrase as '(x,y) text', where (x,y) is its centre, ready to click."""
         with _lock:
-            view = _view(view_id) if view_id else _capture(_primary())
+            view = _view(view_id) if view_id else _capture(_current_monitor())
         words = _ocr(view, languages)
         return _describe(view) + "\n" + ("\n".join(words) or "(no readable text found)")
 
@@ -384,7 +422,7 @@ def register(mcp, image_cls, allow_control: bool = True) -> None:
         """Rough character map of screen brightness, showing layout (windows,
         panels) to models without image input. Too coarse to read text."""
         with _lock:
-            view = _view(view_id) if view_id else _capture(_primary())
+            view = _view(view_id) if view_id else _capture(_current_monitor())
         cols = max(32, min(columns, 200))
         cell = view.image.width / cols
         return (f"{_describe(view)}\nEach column = {cell:.1f}px, each row = {2 * cell:.1f}px.\n"
@@ -397,7 +435,7 @@ def register(mcp, image_cls, allow_control: bool = True) -> None:
         in order and decode to rebuild the image (verify with sha256). Start with
         chunk=0 and no view_id, then pass the returned view_id for the rest."""
         with _lock:
-            view = _view(view_id) if view_id else _capture(_primary())
+            view = _view(view_id) if view_id else _capture(_current_monitor())
         width = max(160, min(width, view.image.width))
         img = view.image.resize(
             (width, round(view.image.height * width / view.image.width)), PILImage.LANCZOS)
@@ -415,12 +453,14 @@ def register(mcp, image_cls, allow_control: bool = True) -> None:
     if not allow_control:
         return
 
-    def done(message: str, screenshot: bool) -> list:
+    def done(message: str, screenshot: bool,
+             point: Optional[tuple[int, int]] = None) -> list:
         print(f"[CONTROL] {message}", flush=True)
         if not screenshot:
             return [message]
         time.sleep(0.5)  # let the UI react
-        return [message, *shot(_capture(_primary()))]
+        region = _monitor_at(*point) if point else _current_monitor()
+        return [message, *shot(_capture(region))]
 
     @tool
     def mouse_move(x: int, y: int, view_id: Optional[int] = None,
@@ -428,8 +468,9 @@ def register(mcp, image_cls, allow_control: bool = True) -> None:
         """Move the mouse to pixel (x, y) of a view."""
         with _lock:
             _check_failsafe()
-            _mouse().position = _safe_point(_view(view_id), x, y)
-            return done(f"Moved to view ({x},{y}).", screenshot)
+            target = _safe_point(_view(view_id), x, y)
+            _mouse().position = target
+            return done(f"Moved to view ({x},{y}).", screenshot, target)
 
     @tool
     def mouse_click(x: int, y: int, button: str = "left", clicks: int = 1,
@@ -443,7 +484,7 @@ def register(mcp, image_cls, allow_control: bool = True) -> None:
             mouse.position = target
             time.sleep(0.05)
             mouse.click(btn, max(1, min(clicks, 3)))
-            return done(f"Clicked {button} x{clicks} at view ({x},{y}).", screenshot)
+            return done(f"Clicked {button} x{clicks} at view ({x},{y}).", screenshot, target)
 
     @tool
     def mouse_drag(x1: int, y1: int, x2: int, y2: int, view_id: Optional[int] = None,
@@ -464,7 +505,7 @@ def register(mcp, image_cls, allow_control: bool = True) -> None:
                     time.sleep(0.015)
             finally:
                 mouse.release(btn)
-            return done(f"Dragged ({x1},{y1}) -> ({x2},{y2}).", screenshot)
+            return done(f"Dragged ({x1},{y1}) -> ({x2},{y2}).", screenshot, (bx, by))
 
     @tool
     def mouse_scroll(amount: int, x: Optional[int] = None, y: Optional[int] = None,
@@ -477,7 +518,7 @@ def register(mcp, image_cls, allow_control: bool = True) -> None:
                 mouse.position = _safe_point(_view(view_id), x, y)
                 time.sleep(0.05)
             mouse.scroll(0, max(-30, min(amount, 30)))
-            return done(f"Scrolled {amount}.", screenshot)
+            return done(f"Scrolled {amount}.", screenshot, mouse.position)
 
     @tool
     def keyboard_type(text: str, screenshot: bool = True) -> list:

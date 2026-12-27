@@ -31,7 +31,7 @@ LABELS = {"url": "Public URL", "local": "Local URL", "id": "Client ID",
 
 HELP = """
   Server
-    start [view-only] [local]   view-only: no mouse/keyboard (shell stays on); local: no tunnel
+    start [view-only] [local]   view-only: look only (no control, shell, writes or apps); local: no tunnel
     stop                        stop the server and the tunnel
     status                      is it running, which apps are on
     connect [show]              connection details (secrets hidden unless 'show')

@@ -58,7 +58,7 @@ python mcp_tunnel_server.py
 2. Paste the **Public URL**, **Client ID** and **Client Secret** printed in the terminal.
 3. When the approval page opens in your browser, enter the **Approval Token**.
 
-The URL and credentials change every time you restart the server.
+The URL changes every time you restart the server. Credentials do too, unless you set `MCP_AUTH_TOKEN`, `MCP_CLIENT_ID` and `MCP_CLIENT_SECRET` (token and secret: 16+ characters).
 
 **Optional OCR support:** Install [Tesseract OCR](https://github.com/tesseract-ocr/tesseract), plus the `ara` language data if you want to read Arabic text.
 
@@ -92,7 +92,7 @@ chathands (running)> off blender
 chathands (running)> quit
 ```
 
-`help` lists every command. Secrets stay hidden unless you type `connect show`. Switching apps works while the server is running: same URL, no reconnecting. Turning an app off is a convenience, not a security boundary, because the shell tools still have full access. `quit` stops the server and the tunnel.
+`help` lists every command. Secrets stay hidden unless you type `connect show`. Switching apps works while the server is running: same URL, no reconnecting. Turning an app off is a convenience, not a security boundary: in normal mode the shell and file tools can edit `mcp_servers.json`. `quit` stops the server and the tunnel.
 
 Settings are stored in `mcp_servers.json` (created on first run, ignored by git). See `mcp_servers.example.json` for the format.
 
@@ -102,7 +102,7 @@ The chat sees three tools (`mcp_servers`, `mcp_tools`, `mcp_call`). Only add ser
 
 | Flag | Description |
 |---|---|
-| `--view-only` | Disables mouse and keyboard tools (does **not** disable `run_command`) |
+| `--view-only` | Read-only: no mouse, keyboard, `run_command`, `write_file` or gateway. Screen and files under `--root` can still be read |
 | `--no-tunnel` | Runs locally on `127.0.0.1:8765` without a Cloudflare tunnel |
 | `--transport sse` | Enables SSE transport for clients that require it |
 | `--mcp-config <file>` | Exposes other local MCP servers through this one |
@@ -110,9 +110,9 @@ The chat sees three tools (`mcp_servers`, `mcp_tools`, `mcp_call`). Only add ser
 
 ## Safety
 
-- **This gives an AI the same access to your computer as you have**, including shell commands. `--root` and `--view-only` do not restrict the shell. Use it on a machine and account where that is acceptable.
+- **This gives an AI the same access to your computer as you have**, including shell commands. `--root` does not restrict the shell; use `--view-only` to remove it. Use it on a machine and account where that is acceptable.
 - A web page, document or app output can contain instructions that try to trick the AI. Watch what it does and approve risky actions one by one.
-- **Emergency Kill Switch:** Push your mouse cursor into the top-left corner of your primary screen to block mouse and keyboard commands. It does not block shell, file or gateway tools; type `stop` for that.
+- **Emergency Kill Switch:** Push your mouse cursor into the top-left corner of your primary screen to block mouse, keyboard, `run_command` (a running command is killed), `write_file` and new `mcp_call` requests. It does not block reading, or work already started inside another app; type `stop` for that. It needs a readable pointer position, so do not rely on it on Wayland or headless machines.
 - Keep your Approval Token private, and stop the server when you're done.
 - Only approve a connection page that you opened yourself. To lock it to your client, pass `--redirect-uri` with its exact callback address.
 - Found a security problem? Please report it privately to the maintainer instead of opening a public issue.
@@ -124,8 +124,8 @@ The chat sees three tools (`mcp_servers`, `mcp_tools`, `mcp_call`). Only add ser
 
 ## Roadmap
 
-- Option to restrict or disable `run_command` independently (e.g. a full read-only mode)
-- Automated tests and ready-to-copy connector guides
+- Option to disable `run_command` on its own while keeping mouse and keyboard
+- Ready-to-copy connector guides
 
 ## License
 
