@@ -8,6 +8,10 @@ A small Python MCP server running on your machine that gives an AI chat access t
 
 Anyone who gets your approval token can run commands on your PC. Keep it private and stop the server when you're done.
 
+## Demo
+
+![ChatHands demo: Claude makes a ball in Blender and draws a sun in Paint](docs/demo.gif)
+
 ## Why I built this
 
 Most computer-use setups expect paid API credits or heavy coding agents. Regular Claude chat and Gemini custom MCP connectors (18+ accounts) both support remote MCP servers, so I hooked one up directly to localhost.
@@ -48,6 +52,28 @@ Add a custom MCP connector in your chat app, paste the Public URL, Client ID and
 The URL and credentials rotate on every restart unless you set `MCP_AUTH_TOKEN`, `MCP_CLIENT_ID`, and `MCP_CLIENT_SECRET` (token and secret must be at least 16 characters).
 
 For OCR, install [Tesseract OCR](https://github.com/tesseract-ocr/tesseract) and add the `ara` language data if you need Arabic text.
+
+### Step by step (Claude on Windows)
+
+On macOS / Linux, run `bash start.sh` in step 1. The other steps are the same.
+
+<p><img src="docs/setup/step1_startbat.png" alt="Step 1: Double-click start.bat" width="600"></p>
+
+<p><img src="docs/setup/step2_start.png" alt="Step 2: Type start and press Enter" width="600"></p>
+
+<p><img src="docs/setup/step3_values.png" alt="Step 3: Connection values in the terminal" width="600"></p>
+
+<p><img src="docs/setup/step4_plugins.png" alt="Step 4: Open Plugins in Claude" width="600"></p>
+
+<p><img src="docs/setup/step5_add.png" alt="Step 5: Click Add" width="600"></p>
+
+<p><img src="docs/setup/step6_custom.png" alt="Step 6: Choose Add custom connector" width="600"></p>
+
+<p><img src="docs/setup/step7_url.png" alt="Step 7: Paste the Public URL" width="600"></p>
+
+<p><img src="docs/setup/step8_oauth.png" alt="Step 8: Paste Client ID and Client Secret" width="600"></p>
+
+<p><img src="docs/setup/step9_approve.png" alt="Step 9: Paste the Approval Token" width="600"></p>
 
 ## SKILL.md
 
